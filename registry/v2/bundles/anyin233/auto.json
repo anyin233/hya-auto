@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "id": "anyin233/auto",
+  "publisher": "anyin233",
+  "trust_tier": "local",
+  "homepage": "https://github.com/anyin233/hya-auto",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "published_at": "2026-12-07T12:26:09Z",
+      "hya_version_req": ">=0.59.2",
+      "requires": [],
+      "runtime_kind": "native",
+      "artifacts": [
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "filename": "anyin233-auto-0.1.0-x86_64-unknown-linux-gnu.hyabundle",
+          "download_url": "https://github.com/anyin233/hya-auto/releases/download/v0.1.0/anyin233-auto-0.1.0-x86_64-unknown-linux-gnu.hyabundle",
+          "sha256": "a479e28af11e1e7faf8f7771ccf7e8aba155a4b73c54e331c7e3971da39ede53",
+          "size_bytes": 9748053,
+          "abi_major": 3,
+          "required_interfaces": [
+            {
+              "interface_id": 1,
+              "min_revision": 1
+            },
+            {
+              "interface_id": 3,
+              "min_revision": 1
+            },
+            {
+              "interface_id": 6,
+              "min_revision": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

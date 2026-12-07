@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "generated_at": "2026-12-07T12:26:09Z",
+  "profiles": [],
+  "bundles": [
+    {
+      "id": "anyin233/auto",
+      "publisher": "anyin233",
+      "name": "auto",
+      "summary": "Unattended event triggers: GitHub repository events and webhooks start hya sessions.",
+      "runtime_kind": "native",
+      "has_tui": false,
+      "trust_tier": "local",
+      "capabilities": [
+        "services",
+        "hooks",
+        "apis"
+      ],
+      "latest_version": "0.1.0",
+      "tags": [
+        "automation",
+        "github",
+        "webhook",
+        "triage"
+      ],
+      "supported_targets": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "supports_source_build": false
+    }
+  ]
+}
