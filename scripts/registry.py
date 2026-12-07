@@ -22,6 +22,10 @@ interfaces = [
     {"interface_id": int(i), "min_revision": int(r)}
     for i, r in re.findall(r"\{ interface_id: (\d+), min_revision: (\d+) \}", manifest)
 ]
+# The host requires these to equal the archive's runtime block exactly, absent fields included.
+abi = {"abi_major": 3, "required_interfaces": interfaces}
+if m := re.search(r"^  encoding: (\w+)$", manifest, re.M):
+    abi["encoding"] = m.group(1)
 filename = f"anyin233-auto-{version}-{TARGET}.hyabundle"
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["gh", "release", "download", f"v{version}", "-R", REPO, "-D", tmp, "-p", filename], check=True)
@@ -45,10 +49,7 @@ bundle["versions"] = [v for v in bundle["versions"] if v["version"] != version] 
         "download_url": f"https://github.com/{REPO}/releases/download/v{version}/{filename}",
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),
-        "abi_major": 3,
-        "encoding": "protobuf",
-        "required_interfaces": interfaces,
-        "optional_interfaces": [],
+        **abi,
     }],
 }]
 index = {

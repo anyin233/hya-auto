@@ -11,6 +11,8 @@ const KEPT_RUNS: usize = 20;
 #[derive(Default)]
 pub struct Status {
     pub config_error: Option<String>,
+    /// When this process started the service.
+    pub started: Option<Instant>,
     pub poller_active: bool,
     triggers: Vec<TriggerStatus>,
     running: Option<(String, String, Instant)>,
@@ -102,7 +104,14 @@ impl Status {
     }
 
     pub fn render(&self, version: &str) -> String {
-        let mut out = format!("hya-auto {version}\n");
+        let Some(started) = self.started else {
+            return format!("hya-auto {version}: service not started in this process\n");
+        };
+        // With no hya server running, the CLI answers from a service it just started.
+        let mut out = format!(
+            "hya-auto {version}, service up {}s\n",
+            started.elapsed().as_secs()
+        );
         if let Some(e) = &self.config_error {
             let _ = writeln!(out, "config error: {e}");
         }

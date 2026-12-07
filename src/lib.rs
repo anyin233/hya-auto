@@ -6,18 +6,18 @@
 
 mod config;
 mod github;
+mod state;
 mod status;
 mod template;
 
 use std::fs::File;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hya_bundle_sdk::conversion::{body, decode_body, json as attach_json};
 use hya_bundle_sdk::dispatch::bundle::{bundle_api, hook, service};
-use hya_bundle_sdk::dispatch::host::{bundle_storage, catalog_reader, session_store, turn_runner};
-use hya_bundle_sdk::status::STATUS_NOT_FOUND;
+use hya_bundle_sdk::dispatch::host::{catalog_reader, session_store, turn_runner};
+use hya_bundle_sdk::status::{STATUS_NOT_FOUND, STATUS_RESOURCE_EXHAUSTED, STATUS_TRY_AGAIN};
 use hya_bundle_sdk::wire::{self as w, bundle as b, handshake as hs, host as h};
 use hya_bundle_sdk::{
     AttachmentData, BundleAuthor, CallContext, CallError, Packet, Router, ServiceTask,
@@ -83,18 +83,13 @@ impl BundleAuthor for Auto {
         };
         hs::DescribeResponse {
             concurrency: hs::Concurrency::Concurrent as i32,
-            requires: [
-                "SessionStore",
-                "BundleStorage",
-                "TurnRunner",
-                "CatalogReader",
-            ]
-            .map(|name| hs::InterfaceRequirement {
-                interface: format!("hya.native.v3.host.{name}"),
-                min_revision: 1,
-                min_host_release: None,
-            })
-            .into(),
+            requires: ["SessionStore", "TurnRunner", "CatalogReader"]
+                .map(|name| hs::InterfaceRequirement {
+                    interface: format!("hya.native.v3.host.{name}"),
+                    min_revision: 1,
+                    min_host_release: None,
+                })
+                .into(),
             exports: vec![hs::Export {
                 interface: "hya.native.v3.bundle.Service".into(),
                 interface_id: service::ID,
@@ -152,6 +147,7 @@ impl service::Handler<CallContext<'_>, AttachmentData> for Auto {
         ctx: &CallContext<'_>,
         _: Packet<b::ExportRef, AttachmentData>,
     ) -> Reply<w::Empty> {
+        self.shared.status().started = Some(std::time::Instant::now());
         let (tx, rx) = mpsc::channel(QUEUE);
         *self
             .shared
@@ -222,14 +218,7 @@ impl hook::Handler<CallContext<'_>, AttachmentData> for Auto {
         else {
             return Ok(reply);
         };
-        let meta = ctx
-            .host()
-            .call(
-                session_store::SESSION_METADATA,
-                Packet::new(w::SessionRef { session }),
-            )
-            .await?;
-        if meta.message.metadata.and_then(|m| m.agent).as_deref() == Some(AGENT) {
+        if in_auto_run(ctx, session).await? {
             reply.message.outcome = Some(b::intercept_response::Outcome::PermissionAsk(w::PermissionOutcome {
                 decision: w::PermissionDecision::Reject as i32,
                 feedback: Some(
@@ -279,7 +268,7 @@ impl Auto {
             .get("trigger")
             .cloned()
             .unwrap_or_default();
-        let config = match load_config(ctx).await? {
+        let config = match load_config(ctx).await {
             Ok(config) => config,
             Err(e) => {
                 return Ok((
@@ -346,11 +335,10 @@ async fn work(
 ) -> Result<(), CallError> {
     let mut lock: Option<File> = None;
     loop {
-        let interval = match load_config(ctx).await? {
-            Err(e) => {
-                shared.status().config_error = Some(e);
-                Duration::from_secs(60)
-            }
+        let config = load_config(ctx).await;
+        let interval = Duration::from_secs(config.as_ref().map_or(60, |c| c.poll_interval_secs));
+        match config {
+            Err(e) => shared.status().config_error = Some(e),
             Ok(config) => {
                 {
                     let mut st = shared.status();
@@ -362,21 +350,27 @@ async fn work(
                     .iter()
                     .filter(|t| matches!(t.source, Source::Github { .. }))
                     .collect();
-                if !polled.is_empty() {
-                    if lock.is_none() {
-                        lock = poller_lock();
+                if !polled.is_empty() && lock.is_none() {
+                    match state::poller_lock() {
+                        Ok(l) => lock = l,
+                        Err(e) => shared.status().config_error = Some(e),
                     }
-                    shared.status().poller_active = lock.is_some();
-                    if lock.is_some() {
-                        for trigger in polled {
-                            let result = poll(ctx, shared, trigger).await?;
-                            shared.status().polled(&trigger.id, result.err());
+                }
+                shared.status().poller_active = lock.is_some();
+                if lock.is_some() {
+                    for trigger in polled {
+                        let result = tokio::select! {
+                            () = ctx.cancellation().cancelled() => return Ok(()),
+                            result = poll(ctx, shared, trigger) => result,
+                        };
+                        match result {
+                            Polled::Stopping => return Ok(()),
+                            Polled::Done(r) => shared.status().polled(&trigger.id, r.err()),
                         }
                     }
                 }
-                Duration::from_secs(config.poll_interval_secs)
             }
-        };
+        }
         let next = tokio::time::sleep(interval);
         tokio::pin!(next);
         loop {
@@ -384,7 +378,7 @@ async fn work(
                 () = ctx.cancellation().cancelled() => return Ok(()),
                 () = &mut next => break,
                 Some(job) = queue.recv() => {
-                    if !run(ctx, shared, job).await? {
+                    if run(ctx, shared, job).await == Ran::Stopping {
                         return Ok(());
                     }
                 }
@@ -393,79 +387,90 @@ async fn work(
     }
 }
 
-/// Only one hya process per user polls GitHub, so each event starts one session even when
-/// `hya exec` or a driver loads this bundle beside the daemon.
-fn poller_lock() -> Option<File> {
-    let dir = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?
-        .join("hya-auto");
-    std::fs::create_dir_all(&dir).ok()?;
-    let file = File::create(dir.join("poller.lock")).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
+enum Polled {
+    Done(Result<(), String>),
+    Stopping,
 }
 
-/// Read new events for one GitHub trigger and run each match, advancing the stored cursor
-/// after each event so a restart resumes where it stopped.
-async fn poll(
-    ctx: &CallContext<'_>,
-    shared: &Shared,
-    trigger: &Trigger,
-) -> Result<Result<(), String>, CallError> {
+/// Read the trigger's event window and run each unseen match in order, recording each event
+/// as seen once handled so a restart resumes where it stopped.
+async fn poll(ctx: &CallContext<'_>, shared: &Shared, trigger: &Trigger) -> Polled {
     let Source::Github {
         repo,
         events,
         ignore_actors,
     } = &trigger.source
     else {
-        return Ok(Ok(()));
+        return Polled::Done(Ok(()));
     };
-    let cursor = get_cursor(ctx, &trigger.id).await?;
-    let after = match cursor {
-        Some((r, id)) if r == *repo => id,
-        // First poll, or the trigger now watches another repo: start from now.
-        _ => {
-            return Ok(match github::newest_id(repo).await {
-                Ok(id) => put_cursor(ctx, &trigger.id, repo, id).await.map(Ok)?,
-                Err(e) => Err(e),
-            });
-        }
+    let found = match github::issue_events(repo).await {
+        Ok(window) => state::Seen::load(&trigger.id).map(|seen| (window, seen)),
+        Err(e) => Err(e),
     };
-    let found = match github::events_after(repo, after).await {
+    let (window, seen) = match found {
         Ok(found) => found,
-        Err(e) => return Ok(Err(e)),
+        Err(e) => return Polled::Done(Err(e)),
     };
-    for event in found {
+    let Some(mut seen) = seen.filter(|s| s.repo == *repo) else {
+        // First poll, or the trigger now watches another repo: start from now.
+        let mut seen = state::Seen {
+            repo: repo.clone(),
+            ids: window.events.iter().map(|e| e.id).collect(),
+        };
+        return Polled::Done(seen.save(&trigger.id));
+    };
+    let overflowed = !window.complete
+        && !seen.ids.is_empty()
+        && window.events.iter().all(|e| !seen.ids.contains(&e.id));
+    for event in &window.events {
+        if seen.ids.contains(&event.id) {
+            continue;
+        }
         if let Some(context) =
-            github::matching_context(&trigger.id, repo, events, ignore_actors, &event)
+            github::matching_context(&trigger.id, repo, events, ignore_actors, event)
         {
             let label = format!(
                 "{} {repo}#{}",
                 context["event"].as_str().unwrap_or_default(),
                 context["issue"]["number"]
             );
-            if !run(
-                ctx,
-                shared,
-                Job {
-                    trigger: trigger.clone(),
-                    label,
-                    context,
-                },
-            )
-            .await?
-            {
-                return Ok(Ok(()));
+            let job = Job {
+                trigger: trigger.clone(),
+                label,
+                context,
+            };
+            match run(ctx, shared, job).await {
+                Ran::Done => {}
+                Ran::Retry => {
+                    return Polled::Done(Err(
+                        "hya refused or interrupted the run; it runs again on the next poll".into(),
+                    ));
+                }
+                Ran::Stopping => return Polled::Stopping,
             }
         }
-        put_cursor(ctx, &trigger.id, repo, event.id).await?;
+        seen.ids.insert(event.id);
+        if let Err(e) = seen.save(&trigger.id) {
+            return Polled::Done(Err(e));
+        }
     }
-    Ok(Ok(()))
+    Polled::Done(if overflowed {
+        Err("more than 300 repository events since the last poll; older ones were missed".into())
+    } else {
+        Ok(())
+    })
 }
 
-/// Start one session and wait for its turn. Returns false when the service is stopping.
-async fn run(ctx: &CallContext<'_>, shared: &Shared, job: Job) -> Result<bool, CallError> {
+#[derive(PartialEq)]
+enum Ran {
+    Done,
+    /// The host refused or interrupted the run for a passing reason; run the event again.
+    Retry,
+    Stopping,
+}
+
+/// Start one session and wait for its turn.
+async fn run(ctx: &CallContext<'_>, shared: &Shared, job: Job) -> Ran {
     let t = &job.trigger;
     let request = h::SpawnSessionAndRunRequest {
         parent: None,
@@ -483,30 +488,39 @@ async fn run(ctx: &CallContext<'_>, shared: &Shared, job: Job) -> Result<bool, C
     shared.status().started(&t.id, &job.label);
     let host = ctx.host();
     let outcome = tokio::select! {
-        () = ctx.cancellation().cancelled() => return Ok(false),
+        () = ctx.cancellation().cancelled() => return Ran::Stopping,
         outcome = host.call(turn_runner::SPAWN_SESSION_AND_RUN, Packet::new(request)) => outcome,
     };
-    let run = match outcome {
+    let (session, finish, error, ran) = match outcome {
         Ok(reply) => {
             let o = reply.message;
-            Run::finished(
-                &t.id,
-                &job.label,
-                o.session,
-                finish_reason(o.finish_reason),
-                o.error,
-            )
+            let cancelled = o.finish_reason == w::FinishReason::Cancelled as i32;
+            let ran = if cancelled && draining(ctx).await {
+                Ran::Retry
+            } else {
+                Ran::Done
+            };
+            (o.session, finish_reason(o.finish_reason), o.error, ran)
         }
-        Err(e) => Run::finished(
-            &t.id,
-            &job.label,
-            String::new(),
-            "not started".into(),
-            Some(e.message),
-        ),
+        Err(e) => {
+            let passing = matches!(e.code, STATUS_TRY_AGAIN | STATUS_RESOURCE_EXHAUSTED)
+                || draining(ctx).await;
+            let ran = if passing { Ran::Retry } else { Ran::Done };
+            (String::new(), "not started".into(), Some(e.message), ran)
+        }
     };
-    shared.status().record(run);
-    Ok(true)
+    shared
+        .status()
+        .record(Run::finished(&t.id, &job.label, session, finish, error));
+    ran
+}
+
+/// Whether the host is shutting down, which cancels running turns and refuses new ones.
+async fn draining(ctx: &CallContext<'_>) -> bool {
+    ctx.host()
+        .call(turn_runner::DRAIN_CAUSE, Packet::new(w::Empty {}))
+        .await
+        .is_ok_and(|r| r.message.cause.is_some())
 }
 
 fn finish_reason(reason: i32) -> String {
@@ -517,64 +531,45 @@ fn finish_reason(reason: i32) -> String {
         .to_lowercase()
 }
 
-/// `Ok(Err(..))` is a user config error; `Err(..)` is a host failure.
-async fn load_config(ctx: &CallContext<'_>) -> Result<Result<Config, String>, CallError> {
-    let reply = ctx
-        .host()
-        .call(
-            catalog_reader::BUNDLE_CONFIG,
-            Packet::new(h::BundleConfigRequest {
-                bundle: String::new(),
-                field_mask: None,
-            }),
-        )
-        .await?;
-    let value: Value = decode_body(&reply, &reply.message.config)?.unwrap_or(Value::Null);
-    Ok(Config::parse(value))
-}
-
-fn state_key(trigger: &str) -> h::StateKey {
-    h::StateKey {
-        bundle: BUNDLE_ID.into(),
-        scope: "cursor".into(),
-        key: trigger.into(),
-    }
-}
-
-async fn get_cursor(
-    ctx: &CallContext<'_>,
-    trigger: &str,
-) -> Result<Option<(String, u64)>, CallError> {
-    let reply = ctx
-        .host()
-        .call(bundle_storage::GET_STATE, Packet::new(state_key(trigger)))
-        .await?;
-    let Some(entry) = &reply.message.entry else {
-        return Ok(None);
-    };
-    let value: Value = decode_body(&reply, &entry.value)?.unwrap_or(Value::Null);
-    Ok(value["repo"]
-        .as_str()
-        .zip(value["after"].as_u64())
-        .map(|(r, id)| (r.to_owned(), id)))
-}
-
-async fn put_cursor(
-    ctx: &CallContext<'_>,
-    trigger: &str,
-    repo: &str,
-    after: u64,
-) -> Result<(), CallError> {
-    let mut request = Packet::new(h::PutStateRequest {
-        key: Some(state_key(trigger)),
-        ..Default::default()
+/// The parsed config, or why it cannot be used. The host fails the call itself when the
+/// file is not valid TOML or an `{env:..}`/`{file:..}` value cannot be resolved.
+async fn load_config(ctx: &CallContext<'_>) -> Result<Config, String> {
+    let request = Packet::new(h::BundleConfigRequest {
+        bundle: String::new(),
+        field_mask: None,
     });
-    request.message.value = Some(attach_json(
-        &mut request,
-        &json!({ "repo": repo, "after": after }),
-    )?);
-    ctx.host().call(bundle_storage::PUT_STATE, request).await?;
-    Ok(())
+    let reply = ctx
+        .host()
+        .call(catalog_reader::BUNDLE_CONFIG, request)
+        .await
+        .map_err(|e| e.message)?;
+    let value: Option<Value> = decode_body(&reply, &reply.message.config).map_err(|e| e.message)?;
+    Config::parse(value.unwrap_or(Value::Null))
+}
+
+/// Whether the session, or a session it descends from, runs the hya-auto agent.
+async fn in_auto_run(ctx: &CallContext<'_>, mut session: String) -> Result<bool, CallError> {
+    // Subagent nesting is far shallower; the bound only guards against a cycle.
+    for _ in 0..32 {
+        let meta = ctx
+            .host()
+            .call(
+                session_store::SESSION_METADATA,
+                Packet::new(w::SessionRef { session }),
+            )
+            .await?
+            .message
+            .metadata
+            .unwrap_or_default();
+        if meta.agent.as_deref() == Some(AGENT) {
+            return Ok(true);
+        }
+        match meta.parent {
+            Some(parent) => session = parent,
+            None => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 hya_bundle_sdk::export_native_bundle_v3!(Auto, id = "anyin233/auto", version = "0.1.0");

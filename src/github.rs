@@ -1,5 +1,7 @@
 //! GitHub repository events, read through the user's authenticated `gh` CLI.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -7,43 +9,57 @@ use tokio::process::Command;
 const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 3;
 
-/// One repository event, as returned by `GET /repos/{repo}/events`.
+/// One issue or issue-comment event, as returned by `GET /repos/{repo}/events`.
 #[derive(Debug)]
 pub struct Event {
     pub id: u64,
     pub raw: Value,
 }
 
-/// Events with an id above `after`, oldest first.
-pub async fn events_after(repo: &str, after: u64) -> Result<Vec<Event>, String> {
-    let mut newer = Vec::new();
+/// The issue events in the repository's event window, oldest first.
+pub struct Window {
+    pub events: Vec<Event>,
+    /// False when the window was full, so events older than it may have been missed.
+    pub complete: bool,
+}
+
+/// Read the whole event window. Event ids are unique but not ordered by publication: GitHub
+/// publishes some event types (pushes) days late with ids from another range, so callers
+/// track the ids they have seen instead of a high-water mark.
+pub async fn issue_events(repo: &str) -> Result<Window, String> {
+    let mut pages = Vec::new();
     for page in 1..=MAX_PAGES {
         let batch = fetch_page(repo, page).await?;
         let full = batch.len() == PER_PAGE;
-        let mut reached = false;
-        for raw in batch {
-            let id = event_id(&raw)?;
-            if id <= after {
-                reached = true;
-            } else {
-                newer.push(Event { id, raw });
-            }
-        }
-        if reached || !full {
+        pages.push(batch);
+        if !full {
             break;
         }
     }
-    newer.sort_by_key(|e| e.id);
-    Ok(newer)
+    window(pages)
 }
 
-/// The newest event id, or 0 when the repository has no recent events.
-pub async fn newest_id(repo: &str) -> Result<u64, String> {
-    fetch_page(repo, 1)
-        .await?
-        .iter()
-        .map(event_id)
-        .try_fold(0, |max, id| Ok(max.max(id?)))
+fn window(pages: Vec<Vec<Value>>) -> Result<Window, String> {
+    let complete = pages.last().is_none_or(|p| p.len() < PER_PAGE);
+    let mut events = Vec::new();
+    for raw in pages.into_iter().flatten() {
+        if matches!(
+            raw["type"].as_str(),
+            Some("IssuesEvent" | "IssueCommentEvent")
+        ) {
+            events.push(Event {
+                id: event_id(&raw)?,
+                raw,
+            });
+        }
+    }
+    // Offset pages over a live list can repeat events.
+    events.sort_by(|a, b| {
+        (a.raw["created_at"].as_str(), a.id).cmp(&(b.raw["created_at"].as_str(), b.id))
+    });
+    let mut ids = BTreeSet::new();
+    events.retain(|e| ids.insert(e.id));
+    Ok(Window { events, complete })
 }
 
 async fn fetch_page(repo: &str, page: usize) -> Result<Vec<Value>, String> {
@@ -122,6 +138,25 @@ mod tests {
                 "payload": { "action": action, "issue": issue, "comment": { "body": "hi" } }
             }),
         }
+    }
+
+    #[test]
+    fn window_keeps_issue_events_once_in_time_order() {
+        let ev =
+            |id: &str, kind: &str, at: &str| json!({ "id": id, "type": kind, "created_at": at });
+        // Pushes carry ids from another range and arrive late; page 2 repeats an event.
+        let pages = vec![
+            vec![
+                ev("22000000003", "IssueCommentEvent", "2026-12-07T10:02:00Z"),
+                ev("29000000000", "PushEvent", "2026-12-05T00:00:00Z"),
+                ev("22000000002", "IssuesEvent", "2026-12-07T10:01:00Z"),
+            ],
+            vec![ev("22000000002", "IssuesEvent", "2026-12-07T10:01:00Z")],
+        ];
+        let w = window(pages).unwrap();
+        assert!(w.complete);
+        let ids: Vec<_> = w.events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, [22000000002, 22000000003]);
     }
 
     #[test]

@@ -57,15 +57,17 @@ String values accept hya's `{env:VAR}` and `{file:path}` interpolation, so secre
 
 ### Permissions
 
-hya-auto sessions answer every permission prompt with a rejection. Allow exactly what the agent needs. The built-in triage prompt reads the issue with `gh issue view`, writes its comment to `.hya-auto/comment.md` in the checkout, and posts it with `gh issue comment --body-file`, so it needs these three rules for the checkout:
+hya-auto sessions answer every permission prompt with a rejection, so a run never waits. Allow exactly what the agent needs, and nothing broader: issue text is written by strangers and can try to steer the agent. The built-in triage prompt reads the issue with `gh issue view`, writes its comment to `.hya-auto/comment.md` in the checkout, and posts that file with `gh issue comment`. These rules allow exactly those commands for one repository:
 
 ```sh
-hya permissions add allow 'Bash(gh issue view *)' --project /home/me/src/name
-hya permissions add allow 'Bash(gh issue comment *)' --project /home/me/src/name
-hya permissions add allow 'Write(.hya-auto/*)' --project /home/me/src/name
+P=/home/me/src/name   # the trigger's workdir
+hya permissions add allow 'Bash(re:^gh issue view [0-9]+ --repo owner/name --comments$)' --project "$P"
+hya permissions add allow 'Bash(re:^gh issue comment [0-9]+ --repo owner/name --body-file \.hya-auto/comment\.md$)' --project "$P"
+hya permissions add allow 'Write(.hya-auto/*)' --project "$P"
+echo .hya-auto/ >> "$P/.git/info/exclude"
 ```
 
-A file keeps the comment out of the shell command: hya does not match a multi-line command such as a heredoc against a `*` rule. Add `.hya-auto/` to the checkout's `.git/info/exclude`.
+Avoid prefix rules such as `Bash(gh issue comment *)`: they also match `--repo` of any repository and `--body-file` of any local file. Reading files in the project needs no approval, so keep secrets out of the trigger's workdir; whatever the agent can read, it can quote in a public comment.
 
 The agent uses the `gh` account that the hya server's environment is logged in to. If a trigger listens to `issue_comment.created`, add that account to `ignore_actors`; otherwise the agent's own comments trigger new runs.
 
@@ -80,6 +82,8 @@ Description=hya server
 
 [Service]
 ExecStart=%h/.local/bin/hya server run --bind 127.0.0.1:8080
+# Variables that {env:VAR} values in auto.toml and your model providers need.
+EnvironmentFile=-%h/.config/hya/server.env
 Restart=on-failure
 
 [Install]
@@ -91,7 +95,7 @@ systemctl --user enable --now hya-server
 loginctl enable-linger "$USER"   # keep it running after logout
 ```
 
-Only one hya process per user polls GitHub: the first one to take the lock `$XDG_STATE_HOME/hya-auto/poller.lock` (default `~/.local/state/hya-auto/`). Other processes, such as `hya exec`, stand by.
+Only one hya process per user polls GitHub: the first one to take the lock `$XDG_STATE_HOME/hya-auto/poller.lock` (default `~/.local/state/hya-auto/`). Other processes, such as `hya exec`, stand by. The same directory holds `seen-<trigger>.json`, the GitHub events each trigger has handled.
 
 ## Use
 
@@ -99,13 +103,17 @@ Only one hya process per user polls GitHub: the first one to take the lock `$XDG
 hya auto status
 ```
 
-The status lists the triggers, the last poll of each GitHub trigger and any error, the run in progress, and the last 20 runs with their session ids. Open a run's session in the TUI to read what the agent did.
+The status comes from the running hya server and lists the triggers, the last poll of each GitHub trigger and any error, the run in progress, and the last 20 runs with their session ids. Open a run's session in the TUI to read what the agent did. The first line shows how long the service has been up; with no server running, the command starts hya-auto in its own process and reports an uptime of a few seconds and no polls.
 
 ### GitHub triggers
 
-The first poll after you add a trigger records where the repository's event stream ends and fires on nothing; later events fire in order. hya-auto saves its position after each event, so a restart resumes where it stopped. An event that was running when the server stopped runs again. GitHub can delay events in the Events API by a few minutes.
+The first poll after you add a trigger records the events already in the repository's event list and fires on none of them; events that appear later fire in the order they happened. hya-auto records each event once it is handled, so a restart resumes where it stopped, and an event whose run the server interrupted while shutting down runs again.
+
+The Events API is not real time: GitHub publishes events 30 seconds to several hours after they happen, and lists only the latest 300 events of a repository (all types). If more than 300 arrive between two polls, the older ones are missed and the trigger's status says so. When you need prompt runs, feed a webhook trigger from a relay that receives GitHub's own webhooks.
 
 ### Webhook triggers
+
+Webhooks are served by the hya server, so senders need it on a fixed address, such as the `--bind 127.0.0.1:8080` unit above. A server that `hya` starts on demand picks a random port each time (`hya server status` shows it).
 
 ```sh
 curl -X POST -H 'content-type: application/json' \
@@ -116,7 +124,7 @@ curl -X POST -H 'content-type: application/json' \
 
 | Status | Meaning |
 | --- | --- |
-| `202` | Queued. Runs start one at a time, in order. |
+| `202` | Queued. Runs start one at a time, in order. Queued deliveries are lost if the server stops first. |
 | `401` | `token` is missing or wrong. |
 | `404` | No webhook trigger has this id. |
 | `429` | 64 deliveries are already waiting. |
@@ -126,7 +134,7 @@ The body must be JSON. The hya server listens on loopback and has no authenticat
 
 ### Prompt templates
 
-`{{path}}` inserts the value at a dotted path in the event context. Strings are inserted as-is, objects and arrays as JSON, and missing values as nothing.
+`{{path}}` inserts the value at a dotted path in the event context. Strings are inserted as-is, objects and arrays as JSON, and missing values as nothing. The prompt is the task the agent trusts, so insert text that strangers write (`issue.title`, `issue.body`, `comment.body`, webhook bodies) only when you accept that it can steer the agent; the built-in prompt inserts only the repository, number, URL, event and actor, and lets the agent read the rest as data.
 
 | Source | Context |
 | --- | --- |
@@ -146,7 +154,7 @@ hya bundle install -y dist/anyin233-auto-*.hyabundle
 
 ### Release
 
-1. Bump `version` in `Cargo.toml`, `bundle/bundle.yaml` and the `export_native_bundle_v3!` line of `src/lib.rs`.
+1. Bump `version` in `Cargo.toml`, `bundle/bundle.yaml` and the `export_native_bundle_v3!` line of `src/lib.rs`, run `cargo check` to update `Cargo.lock`, and commit all four.
 2. Tag and push `vX.Y.Z`. The release workflow builds the archive and attaches it to a GitHub release.
 3. Add the release to the registry and commit it:
    ```sh

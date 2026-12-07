@@ -11,7 +11,6 @@ runtime:
   library: native/libhya_auto.so
   required_interfaces:
     - { interface_id: 1, min_revision: 1 }
-    - { interface_id: 2, min_revision: 1 }
     - { interface_id: 3, min_revision: 1 }
     - { interface_id: 6, min_revision: 1 }
   capabilities: [services, hooks, apis]

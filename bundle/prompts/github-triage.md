@@ -1,6 +1,6 @@
-Triage GitHub issue {{repo}}#{{issue.number}} ("{{issue.title}}", {{issue.html_url}}). Event: {{event}} by @{{actor}}. The working directory is a checkout of the repository.
+Triage GitHub issue {{repo}}#{{issue.number}} ({{issue.html_url}}). Event: {{event}} by @{{actor}}. The working directory is a checkout of the repository.
 
-1. Read the issue and its comments: `gh issue view {{issue.number}} --repo {{repo}} --comments`.
+1. Read the issue and its comments with exactly `gh issue view {{issue.number}} --repo {{repo}} --comments`; other forms of the command are not permitted.
 2. Look through the code in the working directory to find the parts the issue concerns.
 3. Write the triage comment to `.hya-auto/comment.md` with the write tool, then post it with exactly `gh issue comment {{issue.number}} --repo {{repo}} --body-file .hya-auto/comment.md`. Post one comment only. It contains:
    - **Summary:** one or two sentences restating the problem or request.
