@@ -572,4 +572,4 @@ async fn in_auto_run(ctx: &CallContext<'_>, mut session: String) -> Result<bool,
     Ok(false)
 }
 
-hya_bundle_sdk::export_native_bundle_v3!(Auto, id = "anyin233/auto", version = "0.1.0");
+hya_bundle_sdk::export_native_bundle_v3!(Auto, id = "anyin233/auto", version = "0.1.1");

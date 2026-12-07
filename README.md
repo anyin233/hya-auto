@@ -57,11 +57,11 @@ String values accept hya's `{env:VAR}` and `{file:path}` interpolation, so secre
 
 ### Permissions
 
-hya-auto sessions answer every permission prompt with a rejection, so a run never waits. Allow exactly what the agent needs, and nothing broader: issue text is written by strangers and can try to steer the agent. The built-in triage prompt reads the issue with `gh issue view`, writes its comment to `.hya-auto/comment.md` in the checkout, and posts that file with `gh issue comment`. These rules allow exactly those commands for one repository:
+hya-auto sessions answer every permission prompt with a rejection, so a run never waits. Allow exactly what the agent needs, and nothing broader: issue text is written by strangers and can try to steer the agent. The built-in triage prompt reads the issue with `gh issue view --json` (plain `gh issue view` fails on some gh releases, such as 2.67, because GitHub retired classic Projects), writes its comment to `.hya-auto/comment.md` in the checkout, and posts that file with `gh issue comment`. These rules allow exactly those commands for one repository:
 
 ```sh
 P=/home/me/src/name   # the trigger's workdir
-hya permissions add allow 'Bash(re:^gh issue view [0-9]+ --repo owner/name --comments$)' --project "$P"
+hya permissions add allow 'Bash(re:^gh issue view [0-9]+ --repo owner/name --json title,body,author,labels,comments$)' --project "$P"
 hya permissions add allow 'Bash(re:^gh issue comment [0-9]+ --repo owner/name --body-file \.hya-auto/comment\.md$)' --project "$P"
 hya permissions add allow 'Write(.hya-auto/*)' --project "$P"
 echo .hya-auto/ >> "$P/.git/info/exclude"

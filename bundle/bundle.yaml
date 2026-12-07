@@ -2,7 +2,7 @@ kind: Bundle
 schema_version: 2
 identity:
   id: anyin233/auto
-  version: "0.1.0"
+  version: "0.1.1"
   publisher: anyin233
 namespace: auto
 runtime:
