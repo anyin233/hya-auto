@@ -23,6 +23,8 @@ hya bundle install -y ./anyin233-auto-0.1.0-x86_64-unknown-linux-gnu.hyabundle
 
 The bundle installs at trust tier `local`, the tier for community bundles, and does not need hya's `full` tool plane.
 
+After `hya bundle upgrade anyin233/auto`, restart the hya server (`hya server stop`, or `systemctl --user restart hya-server`). With hya 0.59.2 the previous version's service kept running after an upgrade and held the poller lock, so the new version stayed on standby.
+
 ## Configure
 
 Create `~/.config/hya/bundles/anyin233/auto.toml` (start from [`bundle/config.example.toml`](bundle/config.example.toml)):
