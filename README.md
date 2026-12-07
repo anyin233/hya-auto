@@ -57,12 +57,15 @@ String values accept hya's `{env:VAR}` and `{file:path}` interpolation, so secre
 
 ### Permissions
 
-hya-auto sessions answer every permission prompt with a rejection. Allow exactly the commands the agent needs, for example per checkout:
+hya-auto sessions answer every permission prompt with a rejection. Allow exactly what the agent needs. The built-in triage prompt reads the issue with `gh issue view`, writes its comment to `.hya-auto/comment.md` in the checkout, and posts it with `gh issue comment --body-file`, so it needs these three rules for the checkout:
 
 ```sh
 hya permissions add allow 'Bash(gh issue view *)' --project /home/me/src/name
 hya permissions add allow 'Bash(gh issue comment *)' --project /home/me/src/name
+hya permissions add allow 'Write(.hya-auto/*)' --project /home/me/src/name
 ```
+
+A file keeps the comment out of the shell command: hya does not match a multi-line command such as a heredoc against a `*` rule. Add `.hya-auto/` to the checkout's `.git/info/exclude`.
 
 The agent uses the `gh` account that the hya server's environment is logged in to. If a trigger listens to `issue_comment.created`, add that account to `ignore_actors`; otherwise the agent's own comments trigger new runs.
 
