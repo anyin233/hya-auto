@@ -1,0 +1,36 @@
+kind: Bundle
+schema_version: 2
+identity:
+  id: anyin233/auto
+  version: "0.1.0"
+  publisher: anyin233
+namespace: auto
+runtime:
+  kind: native
+  abi_version: 3
+  library: native/libhya_auto.so
+  required_interfaces:
+    - { interface_id: 1, min_revision: 1 }
+    - { interface_id: 2, min_revision: 1 }
+    - { interface_id: 3, min_revision: 1 }
+    - { interface_id: 6, min_revision: 1 }
+  capabilities: [services, hooks, apis]
+agents:
+  - id: hya-auto
+    description: Unattended agent that hya-auto triggers run for GitHub events and webhooks.
+    role: main
+    prompt: prompts/hya-auto.md
+    private: true
+    resource_view:
+      deny: [harness:tool/ask_user]
+assets:
+  - id: config-example
+    path: config.example.toml
+cli:
+  - name: auto
+    about: Unattended event triggers (anyin233/auto).
+    subcommands:
+      - name: status
+        about: Show triggers, the GitHub poller and recent runs of the running hya server.
+        api: status
+        database: true

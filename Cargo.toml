@@ -1,0 +1,29 @@
+[package]
+name = "hya-auto"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT"
+description = "Unattended event triggers for hya: GitHub repository events and webhooks start agent sessions."
+repository = "https://github.com/anyin233/hya-auto"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Unpacked from the hya release by scripts/fetch-sdk.sh.
+hya-bundle-sdk = { path = ".sdk/crates/hya-bundle-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[workspace]
+exclude = [".sdk"]
+
+[profile.release]
+strip = true
+lto = true

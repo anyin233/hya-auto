@@ -1,0 +1,28 @@
+# hya-auto configuration: copy to ~/.config/hya/bundles/anyin233/auto.toml
+# Changes apply on the next poll; no restart is needed.
+
+# Seconds between GitHub polls (minimum 60, GitHub's Events API poll interval).
+poll_interval_secs = 60
+
+# Watch a repository's issues and triage each new one in a checkout of it.
+[[triggers]]
+id = "triage"
+source = "github"
+repo = "owner/name"
+workdir = "/home/me/src/name"
+# GitHub events as <event>.<action>: issues.opened, issues.reopened, issues.labeled,
+# issue_comment.created, ... Default: ["issues.opened"].
+events = ["issues.opened"]
+# Skip events by these logins; add the account the agent comments as if you watch comments.
+ignore_actors = []
+# model = "provider/model"   # default: hya's default model
+# prompt = "..."             # default: the built-in triage prompt; {{issue.number}}, {{repo}}, ...
+
+# Run a prompt for each JSON POST to
+#   http://127.0.0.1:<port>/v2/bundles/anyin233%2Fauto/api/hooks/deploy?token=<token>
+[[triggers]]
+id = "deploy"
+source = "webhook"
+workdir = "/home/me/src/name"
+token = "{env:HYA_AUTO_DEPLOY_TOKEN}"
+prompt = "A deployment finished with this payload:\n{{body}}\nCheck the service health and summarize."
